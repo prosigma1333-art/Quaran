@@ -13,35 +13,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0   # needed to tell which zip was uploaded last
 
-      - name: Unpack the newest zip
+      - name: Unzip the newest zip and delete older ones
         run: |
-          shopt -s nullglob
-          zips=(Noor-Android-v*.zip)
-          if (( ${#zips[@]} )); then
-            latest=$(for f in "${zips[@]}"; do printf '%s\t%s\n' "$(git log -1 --format=%ct -- "$f")" "$f"; done |
-              sort -t $'\t' -k1,1n -k2,2V | tail -n 1 | cut -f2-)
-            echo "Building $latest"
-            printf '%s\0' "${zips[@]}" > "$RUNNER_TEMP/zips"
-            rm -rf Noor
-            unzip -q "$latest"
-          elif [ -d Noor ]; then
-            echo "No zip, building the saved Noor folder"
-          else
-            echo "Upload a Noor-Android-v*.zip first"; exit 1
-          fi
+          latest=$(ls Noor-Android-v*.zip | sort -V | tail -n 1)
+          echo "Building $latest"
+          ls Noor-Android-v*.zip | grep -vxF "$latest" | xargs -r git rm -q --
+          rm -rf Noor
+          unzip -q "$latest"
 
           # one signing key for every build, so updates install over the old app
           mkdir -p ci
           if [ ! -f ci/debug.keystore ]; then
             keytool -genkeypair -keystore ci/debug.keystore -storepass android -keypass android \
               -alias noor -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Noor"
+            git add ci/debug.keystore
+          fi
+
+          if ! git diff --cached --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -f ci/debug.keystore
-            git commit -qm "Add signing key"
+            git commit -qm "Keep only $latest"
             git push -q
           fi
 
@@ -54,50 +46,32 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-
-      # keeps converted recitations between builds, so only the first one downloads them all
-      - uses: actions/cache/restore@v5
+      # keeps the converted audio, so later builds don't download it all again
+      - uses: actions/cache@v5
         with:
           path: Noor/app/build/audio-cache
-          key: audio-16k-${{ github.run_id }}
-          restore-keys: audio-16k-
+          key: noor-audio-${{ hashFiles('Noor/app/build.gradle.kts') }}
+          restore-keys: noor-audio-
 
       - name: Build APK
-        run: gradle -p Noor assembleDebug
-
-      # saved even when the build fails, so the next run carries on where this one stopped
-      - uses: actions/cache/save@v5
-        if: always()
-        with:
-          path: Noor/app/build/audio-cache
-          key: audio-16k-${{ github.run_id }}
+        run: gradle -p Noor assembleRelease
 
       - name: Sign with the saved key
         run: |
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-          "$tools/apksigner" sign --ks ci/debug.keystore --ks-pass pass:android \
-            --out noor.apk Noor/app/build/outputs/apk/debug/app-debug.apk
-          ls -lh noor.apk
+          sign() { "$tools/apksigner" sign --ks ci/debug.keystore --ks-pass pass:android --out "$2" "$1"; }
+          sign Noor/app/build/outputs/apk/release/app-release.apk noor.apk
+          sign Noor/audio/build/outputs/apk/release/audio-release.apk noor-audio.apk
+          ls -lh noor.apk noor-audio.apk
 
-      # a release, because the APK is too big for the free artifact storage of a private repo
-      - name: Publish APK
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release delete latest --cleanup-tag --yes || true
-          gh release create latest noor.apk --title "Noor" --notes "Latest build"
+      # the small app: download this for every update
+      - uses: actions/upload-artifact@v7
+        with:
+          name: noor-apk
+          path: noor.apk
 
-      # only after a successful build: keep the unpacked source, remove the used zips
-      - name: Delete the used zips
-        run: |
-          [ -f "$RUNNER_TEMP/zips" ] || exit 0
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          printf 'app/build/\napp/src/main/assets/\n.gradle/\nbuild/\n.kotlin/\n' > Noor/.gitignore
-          git add -A Noor
-          xargs -0 -r git rm -q -- < "$RUNNER_TEMP/zips"
-          git commit -qm "Unpack and remove used zips"
-          git pull -q --rebase
-          git push -q
+      # the sound pack: download only the first time, or when the recordings change
+      - uses: actions/upload-artifact@v7
+        with:
+          name: noor-audio-apk
+          path: noor-audio.apk
