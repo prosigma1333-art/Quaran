@@ -1,0 +1,62 @@
+name: Build Noor APK
+
+on:
+  push:
+    paths: ['Noor-Android-v*.zip', '.github/workflows/build.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Unzip the newest zip and delete older ones
+        run: |
+          latest=$(ls Noor-Android-v*.zip | sort -V | tail -n 1)
+          echo "Building $latest"
+          ls Noor-Android-v*.zip | grep -vxF "$latest" | xargs -r git rm -q --
+          rm -rf Noor
+          unzip -q "$latest"
+
+          # one signing key for every build, so updates install over the old app
+          mkdir -p ci
+          if [ ! -f ci/debug.keystore ]; then
+            keytool -genkeypair -keystore ci/debug.keystore -storepass android -keypass android \
+              -alias noor -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Noor"
+            git add ci/debug.keystore
+          fi
+
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -qm "Keep only $latest"
+            git push -q
+          fi
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.13'
+
+      - name: Build APK
+        run: gradle -p Noor assembleDebug
+
+      - name: Sign with the saved key
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$tools/apksigner" sign --ks ci/debug.keystore --ks-pass pass:android \
+            --out noor.apk Noor/app/build/outputs/apk/debug/app-debug.apk
+          ls -lh noor.apk
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: noor-apk
+          path: noor.apk
