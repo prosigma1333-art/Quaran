@@ -1,5 +1,6 @@
 import java.io.DataOutputStream
 import java.net.URI
+import groovy.json.JsonSlurper
 import java.util.concurrent.Executors
 
 plugins {
@@ -10,7 +11,7 @@ plugins {
 android {
     namespace = "app.noor"
     compileSdk = 36
-    defaultConfig { applicationId = "app.noor"; minSdk = 26; targetSdk = 35; versionCode = 11; versionName = "11.0" }
+    defaultConfig { applicationId = "app.noor"; minSdk = 26; targetSdk = 35; versionCode = 13; versionName = "13.0" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     androidResources { noCompress += listOf("ogg", "bin") }
     buildTypes {
@@ -53,21 +54,31 @@ package app.noor
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 ${packages.joinToString("\n") { "import $it.*" }}
 
 @Composable
-fun Page(page: Int, modifier: Modifier, onTap: (Int, Int) -> Unit) {
-    MushafPage(page = page, modifier = modifier, onAyahClick = { onTap(it.surah, it.number) })
+fun Page(page: Int, modifier: Modifier, playing: Triple<Int, Int, Int>?, onTap: (Int, Int) -> Unit) {
+    val c = LocalContext.current
+    val mark = playing?.let { (s, n, global) ->
+        val a = Quran.ayah(c, surah = s, number = n)
+        runCatching { a!!.javaClass.getMethod("getId").invoke(a) as Int }.getOrDefault(global)
+    }
+    MushafPage(page = page, modifier = modifier,
+        highlightedAyahs = if (mark == null) emptyMap() else mapOf(mark to Color(0x332196F3)),
+        onAyahClick = { onTap(it.surah, it.number) })
 }
 fun pageAyahs(c: Context, p: Int) = Quran.page(c, p).map { it.surah to it.number }
-fun startPage(c: Context, s: Int): Int = Quran.pageOf(c, s, 1).let { it as? Int } ?: 1
+fun allAyahs(c: Context) = (1..114).flatMap { s -> Quran.ayahsOfSurah(c, s).map { Triple(it.surah, it.number, it.text) } }
+fun startPage(c: Context, s: Int, n: Int = 1): Int = Quran.pageOf(c, s, n).let { it as? Int } ?: 1
 fun ayahCount(c: Context, s: Int): Int = Quran.ayahsOfSurah(c, s).size
 """)
     }
 }
 
 // Lower = smaller. 12 is a good balance for one voice; listen before going lower.
-val quranKbps = 12
+val quranKbps = 10
 
 fun opus(source: File, target: File, kbps: Int) {
     val tmp = File(target.path + ".tmp")
@@ -167,3 +178,26 @@ val fetchAudio by tasks.registering {
     }
 }
 tasks.named("preBuild") { dependsOn(fetchAudio) }
+
+// Plain-Arabic explanation of every ayah: al-Tafsir al-Muyassar (King Fahd Complex), bundled offline
+val fetchTafsir by tasks.registering {
+    doLast {
+        val target = file("src/main/assets/tafsir.txt")
+        if (!target.exists()) {
+            val lines = (1..114).flatMap { s ->
+                val parsed = JsonSlurper().parseText(URI("https://cdn.jsdelivr.net/gh/spa5k/tafsir_api@v1.2.1/tafsir/ar-tafsir-muyassar/$s.json").toURL().readText())
+                val list = ((parsed as? Map<*, *>)?.get("ayahs") ?: parsed) as List<*>
+                list.map { it as Map<*, *> }.sortedBy { (it["ayah"] as Number).toInt() }.mapIndexed { i, a ->
+                    check((a["ayah"] as Number).toInt() == i + 1) { "tafsir surah $s: ayah ${i + 1} missing" }
+                    val text = (a["text"] as String).replace(Regex("<[^>]*>"), "").replace(Regex("\\s+"), " ").trim()
+                    check(text.isNotEmpty()) { "empty tafsir $s:${i + 1}" }
+                    text
+                }
+            }
+            check(lines.size == 6236) { "tafsir has ${lines.size} ayahs" }
+            target.parentFile.mkdirs()
+            target.writeText(lines.joinToString("\n"))
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(fetchTafsir) }
