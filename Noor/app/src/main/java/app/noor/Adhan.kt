@@ -99,12 +99,10 @@ class AdhanService : Service() {
             .setContentTitle("حان الآن موعد أذان " + (i?.getStringExtra("n") ?: ""))
             .setContentText("اضغطي للإيقاف").setContentIntent(stop).setDeleteIntent(stop).build()
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) else startForeground(1, n)
-        val f = File(filesDir, "adhan.mp3")
         mp?.release()
         mp = MediaPlayer().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build())
-            if (f.exists()) setDataSource(f.path)
-            else setDataSource(this@AdhanService, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))
+            assets.openFd("adhan.ogg").use { setDataSource(it.fileDescriptor, it.startOffset, it.length) }
             setWakeMode(this@AdhanService, PowerManager.PARTIAL_WAKE_LOCK)
             setOnCompletionListener { stopSelf() }
             prepare(); start()

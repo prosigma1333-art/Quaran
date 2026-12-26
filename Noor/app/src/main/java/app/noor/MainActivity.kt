@@ -47,9 +47,9 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
         page = prefs.getInt("page", 1)
         // free the space used by recitations that older versions downloaded
-        listOf("Husary_64kbps", "Muhammad_Jibreel_64kbps", "Husary_128kbps", "Muhammad_Jibreel_128kbps", "pages", "quran.ttf").forEach { File(filesDir, it).deleteRecursively() }
+        listOf("Husary_64kbps", "Muhammad_Jibreel_64kbps", "Husary_128kbps", "Muhammad_Jibreel_128kbps", "pages", "quran.ttf", "adhan.mp3", "adhan.tmp").forEach { File(filesDir, it).deleteRecursively() }
         deleteDatabase("quran.db")
-        if (File(filesDir, "adhan.mp3").exists()) main() else setup()
+        main()
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -74,17 +74,6 @@ class MainActivity : ComponentActivity() {
     private fun scroll(v: View) = ScrollView(this).apply { addView(v) }
     private fun every(block: () -> Unit) {
         object : Runnable { override fun run() { block(); ui.postDelayed(this, 1000) } }.run()
-    }
-
-    private fun setup() {
-        try {
-            val tmp = File(filesDir, "adhan.tmp")
-            assets.open("adhan.mp3").use { i -> tmp.outputStream().use { i.copyTo(it) } }
-            check(tmp.renameTo(File(filesDir, "adhan.mp3")))
-            main()
-        } catch (e: Exception) {
-            setContentView(column(label("تعذّر تجهيز التطبيق", 22f), button("إعادة المحاولة") { setup() }))
-        }
     }
 
     private fun main() {
@@ -191,8 +180,6 @@ class MainActivity : ComponentActivity() {
         return scroll(col)
     }
 
-    private fun bundled(path: String) = try { assets.openFd(path).close(); true } catch (e: java.io.IOException) { false }
-
     private fun settings(): View {
         val a = Prayers.adjust(this)
         return scroll(column(
@@ -214,15 +201,13 @@ class MainActivity : ComponentActivity() {
         stop(); cur = i
         val a = ayat[i]
         val folder = qaris[prefs.getInt("qari", 0)].second
-        val asset = String.format(Locale.US, "audio/%s/%03d%03d.webm", folder, a.s, a.n)
         status?.text = "${surahs[a.s - 1]}  •  آية ${num.format(a.n)}"
-        if (!bundled(asset)) {
-            Toast.makeText(this, "تلاوة هذه الآية غير محفوظة في التطبيق", Toast.LENGTH_LONG).show()
-            return
-        }
         playBtn?.text = "■ إيقاف"
+        val ix = java.nio.ByteBuffer.wrap(assets.open("audio/$folder.idx").use { it.readBytes() })
+        val k = ix.getInt((a.s - 1) * 4) + a.n - 1
+        val from = ix.getInt(456 + k * 4); val to = ix.getInt(460 + k * 4)
         mp = MediaPlayer().apply {
-            assets.openFd(asset).use { setDataSource(it.fileDescriptor, it.startOffset, it.length) }
+            assets.openFd("audio/$folder.bin").use { setDataSource(it.fileDescriptor, it.startOffset + from, (to - from).toLong()) }
             prepare(); start()
             setOnCompletionListener {
                 if (cur + 1 < ayat.size) recite(cur + 1)

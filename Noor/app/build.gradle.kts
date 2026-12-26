@@ -1,3 +1,4 @@
+import java.io.DataOutputStream
 import java.net.URI
 import java.util.concurrent.Executors
 
@@ -9,9 +10,17 @@ plugins {
 android {
     namespace = "app.noor"
     compileSdk = 36
-    defaultConfig { applicationId = "app.noor"; minSdk = 26; targetSdk = 35; versionCode = 9; versionName = "9.0" }
+    defaultConfig { applicationId = "app.noor"; minSdk = 26; targetSdk = 35; versionCode = 11; versionName = "11.0" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-    androidResources { noCompress += "webm" }
+    androidResources { noCompress += listOf("ogg", "bin") }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "build/generated/bridge/keep.pro")
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
     sourceSets["main"].java.srcDir("build/generated/bridge")
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
@@ -37,6 +46,7 @@ val bridge by tasks.registering {
             if (!isDirectory) packages.add(relativePath.parent.pathString.replace('/', '.'))
         }
         out.mkdirs()
+        File(out, "keep.pro").writeText(packages.joinToString("\n") { "-keep class $it.** { *; }" })
         File(out, "Bridge.kt").writeText("""
 package app.noor
 
@@ -56,22 +66,40 @@ fun ayahCount(c: Context, s: Int): Int = Quran.ayahsOfSurah(c, s).size
     }
 }
 
+// Lower = smaller. 12 is a good balance for one voice; listen before going lower.
+val quranKbps = 12
+
+fun opus(source: File, target: File, kbps: Int) {
+    val tmp = File(target.path + ".tmp")
+    val code = ProcessBuilder(System.getenv("FFMPEG") ?: "ffmpeg", "-v", "error", "-y", "-i", source.path, "-vn", "-ac", "1",
+        "-c:a", "libopus", "-b:a", "${kbps}k", "-frame_duration", "60", "-page_duration", "15000000",
+        "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact", "-f", "ogg", tmp.path).inheritIO().start().waitFor()
+    check(code == 0 && tmp.renameTo(target)) { "ffmpeg failed on ${source.path}" }
+}
+
 val fetchAdhan by tasks.registering {
-    val adhan = file("src/main/assets/adhan.mp3")
     doLast {
         delete("src/main/assets/pages", "src/main/assets/quran.json")
-        if (!adhan.exists()) {
-            adhan.parentFile.mkdirs()
-            val tmp = File(adhan.path + ".tmp")
-            URI("https://cdn.aladhan.com/audio/adhans/a1.mp3").toURL().openStream().use { i -> tmp.outputStream().use { i.copyTo(it) } }
-            check(tmp.renameTo(adhan))
+        val target = file("src/main/assets/adhan.ogg")
+        val old = file("src/main/assets/adhan.mp3")
+        if (!target.exists()) {
+            val source = file("build/audio-cache/adhan.mp3")
+            source.parentFile.mkdirs(); target.parentFile.mkdirs()
+            if (old.exists()) old.copyTo(source, overwrite = true)
+            if (!source.exists()) {
+                val tmp = File(source.path + ".tmp")
+                URI("https://cdn.aladhan.com/audio/adhans/a1.mp3").toURL().openStream().use { i -> tmp.outputStream().use { i.copyTo(it) } }
+                check(tmp.renameTo(source))
+            }
+            opus(source, target, 32)
         }
+        old.delete()
     }
 }
 tasks.named("preBuild") { dependsOn(bridge, fetchAdhan) }
 
 // Packs the whole Quran for both readers inside the app.
-// Each file is downloaded once, then shrunk to 16 kbps mono Opus with ffmpeg.
+// Each file is downloaded once, then shrunk to mono Opus with ffmpeg.
 val ayahCounts = listOf(
     7,286,200,176,120,165,206,75,129,109,123,111,43,52,99,128,111,110,98,135,
     112,78,118,64,77,227,93,88,69,60,34,30,73,54,45,83,182,88,75,85,
@@ -89,11 +117,12 @@ val fetchAudio by tasks.registering {
         val ayahs = ayahCounts.flatMapIndexed { i, count -> (1..count).map { "%03d%03d".format(i + 1, it) } }
         check(ayahs.size == 6236)
 
+        val readers = listOf("Husary_64kbps", "Muhammad_Jibreel_64kbps")
         val pool = Executors.newFixedThreadPool(6)
         try {
-            listOf("Husary_64kbps", "Muhammad_Jibreel_64kbps").flatMap { reader -> ayahs.map { "$reader/$it" } }.map { path ->
+            readers.flatMap { reader -> ayahs.map { "$reader/$it" } }.map { path ->
                 pool.submit {
-                    val small = file("build/audio-cache/$path.webm")
+                    val small = file("build/audio-cache/$path.${quranKbps}k.ogg")
                     if (!small.exists()) {
                         val source = file("build/audio-cache/$path.mp3")
                         source.parentFile.mkdirs()
@@ -110,17 +139,30 @@ val fetchAudio by tasks.registering {
                             }
                             check(tmp.renameTo(source))
                         }
-                        val tmp = File(small.path + ".tmp")
-                        val code = ProcessBuilder(ffmpeg, "-v", "error", "-y", "-i", source.path, "-vn", "-ac", "1",
-                            "-c:a", "libopus", "-b:a", "16k", "-f", "webm", tmp.path).inheritIO().start().waitFor()
-                        check(code == 0 && tmp.renameTo(small)) { "ffmpeg failed on $path" }
+                        opus(source, small, quranKbps)
                         source.delete()
                     }
-                    small.copyTo(file("src/main/assets/audio/$path.webm"), overwrite = true)
                 }
             }.forEach { it.get() }
         } finally { pool.shutdownNow() }
-        val bytes = file("src/main/assets/audio").walk().filter { it.isFile }.sumOf { it.length() }
+        // One file per reader instead of 6236 small ones, plus an index of where each ayah starts
+        val audio = file("src/main/assets/audio").apply { mkdirs() }
+        readers.forEach { reader ->
+            DataOutputStream(File(audio, "$reader.idx").outputStream().buffered()).use { index ->
+                var first = 0
+                ayahCounts.forEach { index.writeInt(first); first += it }
+                File(audio, "$reader.bin").outputStream().buffered().use { bin ->
+                    var at = 0
+                    index.writeInt(at)
+                    ayahs.forEach { a ->
+                        val f = file("build/audio-cache/$reader/$a.${quranKbps}k.ogg")
+                        f.inputStream().use { it.copyTo(bin) }
+                        at += f.length().toInt(); index.writeInt(at)
+                    }
+                }
+            }
+        }
+        val bytes = audio.walk().filter { it.isFile }.sumOf { it.length() }
         println("Packed ${ayahs.size} ayahs for each reader, ${bytes / 1_000_000} MB of audio")
     }
 }
