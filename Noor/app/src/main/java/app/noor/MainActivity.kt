@@ -10,6 +10,8 @@ import androidx.compose.ui.platform.ComposeView
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.*
 import android.view.*
@@ -32,8 +34,13 @@ class MainActivity : ComponentActivity() {
     private val num by lazy { NumberFormat.getInstance(ar) }
     private val qaris = listOf("محمود خليل الحصري" to "Husary_64kbps", "محمد جبريل" to "Muhammad_Jibreel_64kbps")
     private var tab = 0; private var page = 1; private var cur = 0
+    private var inSection = false; private var playLabel = "▶ استماع"
     private var mp: MediaPlayer? = null
     private var ayat = listOf<Aya>()
+    private val focus: AudioFocusRequest by lazy {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setOnAudioFocusChangeListener({ if (it < 0) stop() }, ui).build()
+    }
     private var status: TextView? = null
     private val playing = mutableStateOf<Triple<Int, Int, Int>?>(null)
     private val tafsir by lazy { assets.open("tafsir.txt").bufferedReader().readLines() }
@@ -41,6 +48,7 @@ class MainActivity : ComponentActivity() {
         val b = java.nio.ByteBuffer.wrap(assets.open("audio/${qaris[0].second}.idx").use { it.readBytes() })
         IntArray(114) { b.getInt(it * 4) }
     }
+    private val quran by lazy { allAyahs(this).associate { (it.first to it.second) to it.third } }
     private val texts by lazy { allAyahs(this).map { Triple(it.first, it.second, norm(it.third)) } }
     private fun global(s: Int, n: Int) = firsts[s - 1] + n - 1
     // Search ignores harakat, alefs and hamza so normal typing matches the mushaf spelling
@@ -61,6 +69,7 @@ class MainActivity : ComponentActivity() {
         found.take(50).forEach { (s, n, _) ->
             out.addView(button("سورة ${surahs[s - 1]} • آية ${num.format(n)}\n${tafsir[global(s, n)].take(80)}…", cream) {
                 turn(startPage(this, s, n)); show(s, n)
+                cur = ayat.indexOfFirst { it.s == s && it.n == n }.coerceAtLeast(0)
             })
         }
     }
@@ -78,20 +87,26 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
         page = prefs.getInt("page", 1)
         // free the space used by recitations that older versions downloaded
+        if (!prefs.getBoolean("cleaned", false)) {
         listOf("Husary_64kbps", "Muhammad_Jibreel_64kbps", "Husary_128kbps", "Muhammad_Jibreel_128kbps", "pages", "quran.ttf", "adhan.mp3", "adhan.tmp").forEach { File(filesDir, it).deleteRecursively() }
         deleteDatabase("quran.db")
+        prefs.edit().putBoolean("cleaned", true).apply()
+        }
         main()
     }
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    // Everything is drawn for a 360dp wide screen, then grows or shrinks with the phone.
+    // The smallest width is used, so turning the phone does not change the sizes.
+    private val k get() = (resources.configuration.smallestScreenWidthDp / 360f).coerceIn(0.9f, 1.5f)
+    private fun dp(v: Int) = (v * k * resources.displayMetrics.density).toInt()
     private fun box(fill: Int) = GradientDrawable().apply { setColor(fill); cornerRadius = dp(12).toFloat(); setStroke(dp(1), gold) }
     private fun label(s: String, size: Float = 20f, color: Int = ink, fill: Int? = null) = TextView(this).apply {
-        text = s; textSize = size; setTextColor(color); gravity = Gravity.CENTER; setPadding(dp(8), dp(10), dp(8), dp(10))
+        text = s; textSize = size * k; setTextColor(color); gravity = Gravity.CENTER; setPadding(dp(8), dp(10), dp(8), dp(10))
         if (fill != null) background = box(fill)
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(3), 0, dp(3)) }
     }
     private fun button(s: String, fill: Int = green, click: () -> Unit) = Button(this).apply {
-        text = s; textSize = 18f; setTextColor(if (fill == green) cream else ink); background = box(fill); setPadding(dp(6), dp(6), dp(6), dp(6))
+        text = s; textSize = 18f * k; setTextColor(if (fill == green) cream else ink); background = box(fill); setPadding(dp(6), dp(6), dp(6), dp(6))
         minWidth = 0; minimumWidth = 0; minHeight = dp(48); minimumHeight = dp(48); stateListAnimator = null
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(3), 0, dp(3)) }
         setOnClickListener { click() }
@@ -112,10 +127,10 @@ class MainActivity : ComponentActivity() {
         Prayers.schedule(this)
         content = FrameLayout(this)
         tabs.clear()
-        listOf("🕌\nالصلاة", "📖\nالمصحف", "📑\nالفهرس", "⚙️\nالإعدادات").forEachIndexed { i, s ->
+        listOf("🕌\nالصلاة", "📖\nالمصحف", "📑\nالفهرس", "🤲\nالأذكار", "⚙️\nالإعدادات").forEachIndexed { i, s ->
             tabs.add(button(s) { open(i) }.apply {
                 maxLines = 2; setPadding(dp(2), dp(4), dp(2), dp(4))
-                setAutoSizeTextTypeUniformWithConfiguration(10, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                setAutoSizeTextTypeUniformWithConfiguration((10 * k).toInt(), (15 * k).toInt(), 1, android.util.TypedValue.COMPLEX_UNIT_SP)
             })
         }
         setContentView(LinearLayout(this).apply {
@@ -127,10 +142,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun open(t: Int) {
-        stop(); ui.removeCallbacksAndMessages(null); tab = t
+        stop(); ui.removeCallbacksAndMessages(null); tab = t; inSection = false
         tabs.forEachIndexed { i, b -> b.background = box(if (i == t) gold else green); b.setTextColor(if (i == t) ink else cream) }
         content.removeAllViews()
-        content.addView(when (t) { 0 -> prayer(); 1 -> mushaf(); 2 -> index(0); else -> settings() })
+        content.addView(when (t) { 0 -> prayer(); 1 -> mushaf(); 2 -> index(0); 3 -> adhkar(); else -> settings() })
     }
 
     private fun prayer(): View {
@@ -181,16 +196,17 @@ class MainActivity : ComponentActivity() {
         val play = button("▶ استماع") { if (mp == null) recite(cur) else stop() }
         val pick = button("آيات ص ${num.format(page)}", cream) {
             val items = ayat.map { "سورة ${surahs[it.s - 1]} - آية ${num.format(it.n)}" }.toTypedArray()
-            AlertDialog.Builder(this).setItems(items) { _, i -> recite(i) }.show()
+            val shown = page
+            AlertDialog.Builder(this).setItems(items) { _, i -> if (page != shown) turn(shown); recite(i) }.show()
         }
-        playBtn = play
+        playBtn = play; playLabel = "▶ استماع"
         val info = label("اضغطي على آية ليظهر تفسيرها هنا", 15f, ink, cream)
         status = info
-        listOf(reader, play, pick).forEach { it.textSize = 14f }
+        listOf(reader, play, pick).forEach { it.textSize = 14f * k }
         return column().apply {
             setPadding(dp(6), dp(2), dp(6), 0)
-            addView(scroll(info), LinearLayout.LayoutParams(-1, dp(76)))
-            addView(sheet, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(scroll(info), LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(sheet, LinearLayout.LayoutParams(-1, 0, 5f))
             addView(row(reader, play, pick))
             addView(row(button("السابقة →") { turn(page - 1) }, button("← التالية") { turn(page + 1) }))
         }
@@ -208,7 +224,7 @@ class MainActivity : ComponentActivity() {
                 col.addView(button("${num.format(i + 1)}. سورة $name\nآياتها ${num.format(ayahCount(this, i + 1))}  •  صفحة ${num.format(p)}", cream) { turn(p) })
             }
             2 -> {
-                val q = EditText(this).apply { hint = "اكتبي كلمة من الآية"; textSize = 18f; isSingleLine = true }
+                val q = EditText(this).apply { hint = "اكتبي كلمة من الآية"; textSize = 18f * k; isSingleLine = true }
                 val out = column()
                 col.addView(q); col.addView(button("🔍 ابحثي") { search(q.text.toString(), out) }); col.addView(out)
             }
@@ -224,12 +240,12 @@ class MainActivity : ComponentActivity() {
         return scroll(column(
             button("المدينة: ${Prayers.city(this)}") {
                 val names = Prayers.cities.keys.toTypedArray()
-                AlertDialog.Builder(this).setItems(names) { _, i -> prefs.edit().putString("city", names[i]).apply(); Prayers.schedule(this); open(3) }.show()
+                AlertDialog.Builder(this).setItems(names) { _, i -> prefs.edit().putString("city", names[i]).apply(); Prayers.schedule(this); open(4) }.show()
             },
             button("تعديل وقت الأذان: ${num.format(a)} دقيقة") {
                 val values = listOf(-60) + (-10..10).toList() + listOf(60)
                 val names = values.map { if (it == 0) "بدون تعديل" else "${num.format(abs(it))} دقيقة ${if (it < 0) "أبكر" else "متأخر"}" }
-                AlertDialog.Builder(this).setItems(names.toTypedArray()) { _, i -> prefs.edit().putInt("adjust", values[i]).apply(); Prayers.schedule(this); open(3) }.show()
+                AlertDialog.Builder(this).setItems(names.toTypedArray()) { _, i -> prefs.edit().putInt("adjust", values[i]).apply(); Prayers.schedule(this); open(4) }.show()
             },
             button("تجربة الأذان") { startForegroundService(Intent(this, AdhanService::class.java).putExtra("n", "(تجربة)")) },
             button("إيقاف الأذان", gold) { stopService(Intent(this, AdhanService::class.java)) },
@@ -237,25 +253,101 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun recite(i: Int) {
-        stop(); cur = i
+        mp?.release(); mp = null; cur = i
+        if (getSystemService(AudioManager::class.java).requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) { stop(); return }
+        // the recitation stops if the phone sleeps, so keep the screen on while it plays
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val a = ayat[i]
         val folder = qaris[prefs.getInt("qari", 0)].second
         show(a.s, a.n)
         playBtn?.text = "■ إيقاف"
-        val ix = java.nio.ByteBuffer.wrap(assets.open("audio/$folder.idx").use { it.readBytes() })
-        val k = ix.getInt((a.s - 1) * 4) + a.n - 1
-        val from = ix.getInt(456 + k * 4); val to = ix.getInt(460 + k * 4)
         mp = MediaPlayer().apply {
-            assets.openFd("audio/$folder.bin").use { setDataSource(it.fileDescriptor, it.startOffset + from, (to - from).toLong()) }
+            setWakeMode(this@MainActivity, PowerManager.PARTIAL_WAKE_LOCK)
+            ayahSource(this, folder, a.s, a.n)
             prepare(); start()
             setOnCompletionListener {
                 if (cur + 1 < ayat.size) recite(cur + 1)
                 else if (page < 604) { turn(page + 1); recite(0) }
+                else stop()
             }
         }
     }
 
-    private fun stop() { mp?.release(); mp = null; playBtn?.text = "▶ استماع" }
+    private fun ayahSource(player: MediaPlayer, folder: String, s: Int, n: Int) {
+        val ix = java.nio.ByteBuffer.wrap(assets.open("audio/$folder.idx").use { it.readBytes() })
+        val k = ix.getInt((s - 1) * 4) + n - 1
+        val from = ix.getInt(456 + k * 4); val to = ix.getInt(460 + k * 4)
+        assets.openFd("audio/$folder.bin").use { player.setDataSource(it.fileDescriptor, it.startOffset + from, (to - from).toLong()) }
+    }
+
+    // Plays clips one after another: a whole recording, or a run of ayahs in Jibreel's voice
+    private fun playClips(button: Button, clips: List<(MediaPlayer) -> Unit>) {
+        if (mp != null && playBtn === button) { stop(); return }
+        stop(); playBtn = button; playLabel = button.text.toString()
+        if (getSystemService(AudioManager::class.java).requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        button.text = "■ إيقاف"
+        fun next(i: Int) {
+            mp?.release()
+            mp = MediaPlayer().apply {
+                setWakeMode(this@MainActivity, PowerManager.PARTIAL_WAKE_LOCK)
+                clips[i](this); prepare(); start()
+                setOnCompletionListener { if (i + 1 < clips.size) next(i + 1) else stop() }
+            }
+        }
+        next(0)
+    }
+    private fun ayahClips(d: Dhikr): List<(MediaPlayer) -> Unit> =
+        (d.from..d.to).map { n -> { p: MediaPlayer -> ayahSource(p, qaris[1].second, d.surah, n) } }
+    private fun listenButton(title: String, clips: () -> List<(MediaPlayer) -> Unit>): Button {
+        lateinit var b: Button
+        b = button(title, gold) { playClips(b, clips()) }
+        return b
+    }
+
+    private fun adhkar(): View {
+        val col = column(label("الأذكار والأدعية", 24f, cream, green))
+        sections.forEach { s -> col.addView(button(s.title, cream) { openSection(s) }) }
+        return scroll(col)
+    }
+
+    private fun openSection(s: Section) {
+        stop(); inSection = true
+        val col = column(button("→ رجوع") { open(3) }, label(s.title, 24f, cream, green))
+        s.note?.let { col.addView(label(it, 15f)) }
+        if (s.recording != null) col.addView(listenButton("▶ استمعي كاملاً بصوت محمد جبريل") {
+            listOf({ p: MediaPlayer -> assets.openFd("adhkar/${s.recording}.ogg").use { p.setDataSource(it.fileDescriptor, it.startOffset, it.length) } })
+        }) else col.addView(listenButton("▶ استمعي للآيات بصوت محمد جبريل") {
+            s.items.filter { it.surah > 0 }.flatMap { ayahClips(it) }
+        })
+        s.items.forEach { d ->
+            if (d.surah > 0) {
+                val ayahs = (d.from..d.to).joinToString(" ") { "${quran[d.surah to it]} ﴿${num.format(it)}﴾" }
+                col.addView(label("سورة ${surahs[d.surah - 1]}\n$ayahs", 22f, ink, cream))
+                col.addView(listenButton("▶ استماع") { ayahClips(d) })
+            } else col.addView(label(d.text, 22f, ink, cream))
+            if (d.times > 1) {
+                var left = d.times
+                lateinit var counter: Button
+                counter = button("التكرار: ${num.format(left)}") {
+                    if (left > 0) left--
+                    counter.text = if (left == 0) "✓ تم" else "التكرار: ${num.format(left)}"
+                }
+                col.addView(counter)
+            }
+        }
+        content.removeAllViews()
+        content.addView(scroll(col))
+    }
+
+    private fun stop() {
+        mp?.release(); mp = null; playBtn?.text = playLabel
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        getSystemService(AudioManager::class.java).abandonAudioFocusRequest(focus)
+    }
+
+    // no countdown ticking while the app is not on screen; onRestart starts it again
+    override fun onStop() { super.onStop(); if (tab == 0) ui.removeCallbacksAndMessages(null) }
 
     override fun onRestart() {
         super.onRestart()
@@ -263,6 +355,6 @@ class MainActivity : ComponentActivity() {
     }
 
     @Deprecated("Deprecated in Java")
-    override fun onBackPressed() { if (tab != 0) open(0) else super.onBackPressed() }
+    override fun onBackPressed() { if (inSection) open(3) else if (tab != 0) open(0) else super.onBackPressed() }
     override fun onDestroy() { stop(); ui.removeCallbacksAndMessages(null); super.onDestroy() }
 }

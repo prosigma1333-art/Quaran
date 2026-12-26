@@ -63,13 +63,15 @@ object Prayers {
             }
     }
 
-    fun next(c: Context): Pair<String, Long> {
+    fun next(c: Context, margin: Long = 0): Pair<String, Long> {
         val now = System.currentTimeMillis()
-        return (times(c, now) + times(c, now + 86400000)).first { it.first != "الشروق" && it.second > now + 30000 }
+        // the day comes from the real time, even if the phone's date is wrong
+        val real = now - (skew() ?: 0L)
+        return (times(c, real) + times(c, real + 86400000)).first { it.first != "الشروق" && it.second > now + margin }
     }
 
-    fun schedule(c: Context) {
-        val (name, at) = next(c)
+    fun schedule(c: Context, margin: Long = 0) {
+        val (name, at) = next(c, margin)
         val am = c.getSystemService(AlarmManager::class.java)
         val pi = PendingIntent.getBroadcast(c, 0, Intent(c, Alarm::class.java).putExtra("n", name),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -82,12 +84,15 @@ object Prayers {
 class Alarm : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         i.getStringExtra("n")?.let { c.startForegroundService(Intent(c, AdhanService::class.java).putExtra("n", it)) }
-        Prayers.schedule(c)
+        // after an adhan has just fired, do not schedule that same one again
+        Prayers.schedule(c, if (i.hasExtra("n")) 30000 else 0)
     }
 }
 
 class AdhanService : Service() {
     private var mp: MediaPlayer? = null
+    private val sound = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
+    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(sound).build()
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
@@ -100,8 +105,9 @@ class AdhanService : Service() {
             .setContentText("اضغطي للإيقاف").setContentIntent(stop).setDeleteIntent(stop).build()
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) else startForeground(1, n)
         mp?.release()
+        getSystemService(AudioManager::class.java).requestAudioFocus(focus)
         mp = MediaPlayer().apply {
-            setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build())
+            setAudioAttributes(sound)
             assets.openFd("adhan.ogg").use { setDataSource(it.fileDescriptor, it.startOffset, it.length) }
             setWakeMode(this@AdhanService, PowerManager.PARTIAL_WAKE_LOCK)
             setOnCompletionListener { stopSelf() }
@@ -109,5 +115,5 @@ class AdhanService : Service() {
         }
         return START_NOT_STICKY
     }
-    override fun onDestroy() { mp?.release() }
+    override fun onDestroy() { mp?.release(); getSystemService(AudioManager::class.java).abandonAudioFocusRequest(focus) }
 }

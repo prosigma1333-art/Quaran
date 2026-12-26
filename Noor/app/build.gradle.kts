@@ -11,7 +11,7 @@ plugins {
 android {
     namespace = "app.noor"
     compileSdk = 36
-    defaultConfig { applicationId = "app.noor"; minSdk = 26; targetSdk = 35; versionCode = 13; versionName = "13.0" }
+    defaultConfig { applicationId = "app.noor"; minSdk = 26; targetSdk = 35; versionCode = 17; versionName = "17.0" }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     androidResources { noCompress += listOf("ogg", "bin") }
     buildTypes {
@@ -77,8 +77,8 @@ fun ayahCount(c: Context, s: Int): Int = Quran.ayahsOfSurah(c, s).size
     }
 }
 
-// Lower = smaller. 12 is a good balance for one voice; listen before going lower.
-val quranKbps = 10
+// Lower = smaller. 10 sounds clearer; listen before going below 7.
+val quranKbps = 7
 
 fun opus(source: File, target: File, kbps: Int) {
     val tmp = File(target.path + ".tmp")
@@ -201,3 +201,38 @@ val fetchTafsir by tasks.registering {
     }
 }
 tasks.named("preBuild") { dependsOn(fetchTafsir) }
+
+// Mohamed Jibreel's morning adhkar, evening adhkar and ruqya, packed inside the app
+val fetchAdhkar by tasks.registering {
+    doLast {
+        val recordings = mapOf(
+            "morning" to "https://archive.org/download/TvQuran.com__Athkar/TvQuran.com_athkar_07.mp3",
+            "evening" to "https://archive.org/download/TvQuran.com__Athkar/TvQuran.com_athkar_08.mp3",
+            "ruqya" to "https://archive.org/download/alroqya/mohammed_gebreel.mp3")
+        delete("src/main/assets/adhkar")
+        recordings.forEach { (name, url) ->
+            val small = file("build/audio-cache/adhkar/$name.${quranKbps}k.ogg")
+            if (!small.exists()) {
+                val source = file("build/audio-cache/adhkar/$name.mp3")
+                source.parentFile.mkdirs()
+                if (!source.exists()) {
+                    val tmp = File(source.path + ".tmp")
+                    var tries = 0
+                    while (true) {
+                        try {
+                            val link = URI(url).toURL().openConnection()
+                            link.connectTimeout = 20000; link.readTimeout = 120000
+                            link.getInputStream().use { i -> tmp.outputStream().use { i.copyTo(it) } }
+                            break
+                        } catch (e: java.io.IOException) { if (++tries == 4) throw e; Thread.sleep(5000L * tries) }
+                    }
+                    check(tmp.length() > 500_000 && tmp.renameTo(source)) { "bad recording: $url" }
+                }
+                opus(source, small, quranKbps)
+                source.delete()
+            }
+            small.copyTo(file("src/main/assets/adhkar/$name.ogg"))
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(fetchAdhkar) }
