@@ -13,27 +13,35 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # needed to tell which zip was uploaded last
 
-      - name: Unzip the newest zip and delete older ones
+      - name: Unpack the newest zip
         run: |
-          latest=$(ls Noor-Android-v*.zip | sort -V | tail -n 1)
-          echo "Building $latest"
-          ls Noor-Android-v*.zip | grep -vxF "$latest" | xargs -r git rm -q --
-          rm -rf Noor
-          unzip -q "$latest"
+          shopt -s nullglob
+          zips=(Noor-Android-v*.zip)
+          if (( ${#zips[@]} )); then
+            latest=$(for f in "${zips[@]}"; do printf '%s\t%s\n' "$(git log -1 --format=%ct -- "$f")" "$f"; done |
+              sort -t $'\t' -k1,1n -k2,2V | tail -n 1 | cut -f2-)
+            echo "Building $latest"
+            printf '%s\0' "${zips[@]}" > "$RUNNER_TEMP/zips"
+            rm -rf Noor
+            unzip -q "$latest"
+          elif [ -d Noor ]; then
+            echo "No zip, building the saved Noor folder"
+          else
+            echo "Upload a Noor-Android-v*.zip first"; exit 1
+          fi
 
           # one signing key for every build, so updates install over the old app
           mkdir -p ci
           if [ ! -f ci/debug.keystore ]; then
             keytool -genkeypair -keystore ci/debug.keystore -storepass android -keypass android \
               -alias noor -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Noor"
-            git add ci/debug.keystore
-          fi
-
-          if ! git diff --cached --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -qm "Keep only $latest"
+            git add -f ci/debug.keystore
+            git commit -qm "Add signing key"
             git push -q
           fi
 
@@ -80,3 +88,16 @@ jobs:
         run: |
           gh release delete latest --cleanup-tag --yes || true
           gh release create latest noor.apk --title "Noor" --notes "Latest build"
+
+      # only after a successful build: keep the unpacked source, remove the used zips
+      - name: Delete the used zips
+        run: |
+          [ -f "$RUNNER_TEMP/zips" ] || exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          printf 'app/build/\napp/src/main/assets/\n.gradle/\nbuild/\n.kotlin/\n' > Noor/.gitignore
+          git add -A Noor
+          xargs -0 -r git rm -q -- < "$RUNNER_TEMP/zips"
+          git commit -qm "Unpack and remove used zips"
+          git pull -q --rebase
+          git push -q
