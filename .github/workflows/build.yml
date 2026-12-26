@@ -46,8 +46,25 @@ jobs:
         with:
           gradle-version: '8.13'
 
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      # keeps converted recitations between builds, so only the first one downloads them all
+      - uses: actions/cache/restore@v5
+        with:
+          path: Noor/app/build/audio-cache
+          key: audio-16k-${{ github.run_id }}
+          restore-keys: audio-16k-
+
       - name: Build APK
         run: gradle -p Noor assembleDebug
+
+      # saved even when the build fails, so the next run carries on where this one stopped
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: Noor/app/build/audio-cache
+          key: audio-16k-${{ github.run_id }}
 
       - name: Sign with the saved key
         run: |
@@ -56,7 +73,10 @@ jobs:
             --out noor.apk Noor/app/build/outputs/apk/debug/app-debug.apk
           ls -lh noor.apk
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: noor-apk
-          path: noor.apk
+      # a release, because the APK is too big for the free artifact storage of a private repo
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest noor.apk --title "Noor" --notes "Latest build"
