@@ -18,7 +18,7 @@ jobs:
         run: |
           latest=$(ls Noor-Android-v*.zip | sort -V | tail -n 1)
           echo "Building $latest"
-          ls Noor-Android-v*.zip | grep -vxF "$latest" | xargs -r git rm -q --
+          ls Noor-Android-v*.zip | grep -vxF "$latest" | xargs -d '\n' -r git rm -q --
           rm -rf Noor
           unzip -q "$latest"
 
