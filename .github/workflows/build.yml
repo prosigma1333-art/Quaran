@@ -53,6 +53,10 @@ jobs:
           key: noor-audio-${{ hashFiles('Noor/app/build.gradle.kts') }}
           restore-keys: noor-audio-
 
+      # converts the audio; not every runner image has it
+      - name: Install ffmpeg
+        run: command -v ffmpeg || { sudo apt-get update && sudo apt-get install -y ffmpeg; }
+
       - name: Build APK
         run: gradle -p Noor assembleRelease
 
