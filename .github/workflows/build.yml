@@ -64,18 +64,19 @@ jobs:
         run: |
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
           sign() { "$tools/apksigner" sign --ks ci/debug.keystore --ks-pass pass:android --out "$2" "$1"; }
-          sign Noor/app/build/outputs/apk/release/app-release.apk noor.apk
-          sign Noor/audio/build/outputs/apk/release/audio-release.apk noor-audio.apk
-          ls -lh noor.apk noor-audio.apk
+          out=Noor/app/build/outputs/apk
+          sign $out/full/release/app-full-release.apk noor-full.apk
+          sign $out/update/release/app-update-release.apk noor-update.apk
+          ls -lh noor-full.apk noor-update.apk
 
-      # the small app: download this for every update
+      # everything inside: install this on a new phone
       - uses: actions/upload-artifact@v7
         with:
-          name: noor-apk
-          path: noor.apk
+          name: noor-full-apk
+          path: noor-full.apk
 
-      # the sound pack: download only the first time, or when the recordings change
+      # small: for a phone that already has the full app
       - uses: actions/upload-artifact@v7
         with:
-          name: noor-audio-apk
-          path: noor-audio.apk
+          name: noor-update-apk
+          path: noor-update.apk
